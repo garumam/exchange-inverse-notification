@@ -2215,7 +2215,7 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 			}
 		}
 		percentExposicaoPos := calcPercentExposicaoTotal(longPosUSD, protecaoPosUSD, totalEquityPerCoin)
-		coinMsgParts = append(coinMsgParts, fmt.Sprintf("  ⚠️ %% Exposição total: %s",
+		coinMsgParts = append(coinMsgParts, fmt.Sprintf("  ⚠️ %% Exposição Total (Delta): %s",
 			formatExposicaoTotalPct(percentExposicaoPos, useMarginFmt, protCross+longCross, protIsolated+longIsolated)))
 		coinMsgParts = append(coinMsgParts, "")
 		coinMessages = append(coinMessages, strings.Join(coinMsgParts, "\n"))
@@ -2267,7 +2267,7 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 			}
 		}
 		percentExposicaoGeral := calcPercentExposicaoTotal(totalLongUSD, totalProtecaoUSD, totalEquity)
-		messageParts = append(messageParts, fmt.Sprintf("  ⚠️ %% Exposição total: %s",
+		messageParts = append(messageParts, fmt.Sprintf("  ⚠️ %% Exposição Total (Delta): %s",
 			formatExposicaoTotalPct(percentExposicaoGeral, anyMarginBreakdown, totalProtCross+totalLongCross, totalProtIsolated+totalLongIsolated)))
 	}
 
