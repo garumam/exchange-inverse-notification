@@ -1985,13 +1985,12 @@ func formatMarginPct(crossUSD, isolatedUSD, equity float64) string {
 	return strings.Join(parts, " e ")
 }
 
-// calcPercentExposicaoTotal: (exposto + long*2) / total * 100.
-// exposto já deve estar zerado se era negativo; o short já entra no cálculo do exposto.
-func calcPercentExposicaoTotal(expostoUSD, longUSD, totalEquity float64) float64 {
+// calcPercentExposicaoTotal: ((total + long - short) / total) * 100.
+func calcPercentExposicaoTotal(longUSD, shortUSD, totalEquity float64) float64 {
 	if totalEquity <= 0 {
 		return 0
 	}
-	return ((expostoUSD + longUSD*2) / totalEquity) * 100
+	return ((totalEquity + longUSD - shortUSD) / totalEquity) * 100
 }
 
 // formatExposicaoTotalPct formata o % de exposição líquida; com breakdown anexa (cross)/(isolated).
@@ -2131,7 +2130,6 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 	// Calcular valores por moeda e preparar mensagens
 	var totalProtecaoUSD float64
 	var totalLongUSD float64
-	var totalExposicaoUSD float64
 	var totalProtCross, totalProtIsolated float64
 	var totalLongCross, totalLongIsolated float64
 	var anyMarginBreakdown bool
@@ -2139,7 +2137,6 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 	var totalValidPositions int = 0
 
 	// Iterar moedas da carteira (não só símbolos com posição).
-	// Sem posição aberta = 100% exposto (exposto = equity da moeda).
 	for _, coinBalance := range lastWallet.Coin {
 		coin := coinBalance.Coin
 		totalEquityPerCoin, err := strconv.ParseFloat(coinBalance.UsdValue, 64)
@@ -2165,10 +2162,9 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 
 		totalValidPositions++
 
-		longPosUSD, protecaoPosUSD, expostoPosUSD := calculatePositionValuesByMode(symbolPositions, totalEquityPerCoin, oneWayMode)
+		longPosUSD, protecaoPosUSD, _ := calculatePositionValuesByMode(symbolPositions, totalEquityPerCoin, oneWayMode)
 		totalProtecaoUSD += protecaoPosUSD
 		totalLongUSD += longPosUSD
-		totalExposicaoUSD += expostoPosUSD
 
 		useMarginFmt := positionsHaveMarginMode(symbolPositions)
 		var longCross, longIsolated, protCross, protIsolated float64
@@ -2206,7 +2202,6 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 				coinMsgParts = append(coinMsgParts, fmt.Sprintf("  📈 Posição Long: $%s USD", formatPriceCoin(longPosUSD)))
 			}
 		}
-		coinMsgParts = append(coinMsgParts, fmt.Sprintf("  ⚠️ Exposto: $%s USD", formatPriceCoin(expostoPosUSD)))
 		if useMarginFmt {
 			coinMsgParts = append(coinMsgParts, fmt.Sprintf("  📈 %% Protegida: %s", formatMarginPct(protCross, protIsolated, totalEquityPerCoin)))
 		} else {
@@ -2219,11 +2214,9 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 				coinMsgParts = append(coinMsgParts, fmt.Sprintf("  📊 %% Longada: %s%%", formatPriceCoin(percentLongadaPos)))
 			}
 		}
-		if !oneWayMode {
-			percentExposicaoPos := calcPercentExposicaoTotal(expostoPosUSD, longPosUSD, totalEquityPerCoin)
-			coinMsgParts = append(coinMsgParts, fmt.Sprintf("  ⚠️ %% Exposição total: %s",
-				formatExposicaoTotalPct(percentExposicaoPos, useMarginFmt, protCross+longCross, protIsolated+longIsolated)))
-		}
+		percentExposicaoPos := calcPercentExposicaoTotal(longPosUSD, protecaoPosUSD, totalEquityPerCoin)
+		coinMsgParts = append(coinMsgParts, fmt.Sprintf("  ⚠️ %% Exposição total: %s",
+			formatExposicaoTotalPct(percentExposicaoPos, useMarginFmt, protCross+longCross, protIsolated+longIsolated)))
 		coinMsgParts = append(coinMsgParts, "")
 		coinMessages = append(coinMessages, strings.Join(coinMsgParts, "\n"))
 	}
@@ -2233,11 +2226,6 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 
 	for _, coinMsg := range coinMessages {
 		messageParts = append(messageParts, coinMsg)
-	}
-
-	// Sem moeda processada (ex.: só totalEquity): 100% exposto = carteira inteira.
-	if totalValidPositions == 0 && totalEquity > 0 {
-		totalExposicaoUSD = totalEquity
 	}
 
 	// retornar o resumo geral da carteira apenas se tiver mais de uma posição válida ou nenhuma posição válida
@@ -2256,7 +2244,6 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 				messageParts = append(messageParts, fmt.Sprintf("  📈 Long Total: $%s USD", formatPriceCoin(totalLongUSD)))
 			}
 		}
-		messageParts = append(messageParts, fmt.Sprintf("  ⚠️ Exposição Total: $%s USD", formatPriceCoin(totalExposicaoUSD)))
 
 		if anyMarginBreakdown {
 			messageParts = append(messageParts, fmt.Sprintf("  📈 %% Protegida: %s", formatMarginPct(totalProtCross, totalProtIsolated, totalEquity)))
@@ -2279,11 +2266,9 @@ func (wsm *WebSocketManager) processWalletNotificationSince(accountID int64, wsC
 				messageParts = append(messageParts, fmt.Sprintf("  📊 %% Longada: %s%%", formatPriceCoin(percentLongadaGeral)))
 			}
 		}
-		if !oneWayMode {
-			percentExposicaoGeral := calcPercentExposicaoTotal(totalExposicaoUSD, totalLongUSD, totalEquity)
-			messageParts = append(messageParts, fmt.Sprintf("  ⚠️ %% Exposição total: %s",
-				formatExposicaoTotalPct(percentExposicaoGeral, anyMarginBreakdown, totalProtCross+totalLongCross, totalProtIsolated+totalLongIsolated)))
-		}
+		percentExposicaoGeral := calcPercentExposicaoTotal(totalLongUSD, totalProtecaoUSD, totalEquity)
+		messageParts = append(messageParts, fmt.Sprintf("  ⚠️ %% Exposição total: %s",
+			formatExposicaoTotalPct(percentExposicaoGeral, anyMarginBreakdown, totalProtCross+totalLongCross, totalProtIsolated+totalLongIsolated)))
 	}
 
 	messageText := strings.Join(messageParts, "\n")
