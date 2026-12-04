@@ -1004,6 +1004,7 @@ func (wsm *WebSocketManager) processOKXOrders(wsConn *WebSocketConnection, dataS
 				ExecTime:   fillTime,
 				CreateType: createType,
 				MarginMode: orderData.MarginMode,
+				ReduceOnly: orderData.ReduceOnly,
 			})
 		}
 	}

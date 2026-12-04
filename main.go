@@ -293,6 +293,18 @@ func handleAddAccountCommon(manager *AccountManager, scanner *bufio.Scanner, pla
 		return
 	}
 
+	fmt.Print("Modo de notificação de execuções (0=Desligado, 1=Tudo, 2=Apenas Stops, 3=Apenas Ordens) [padrão: 1]: ")
+	scanner.Scan()
+	execModeInput := strings.ToLower(strings.TrimSpace(scanner.Text()))
+	if execModeInput == "cancelar" {
+		return
+	}
+	executionNotificationMode, ok := parseExecutionNotificationModeInput(execModeInput)
+	if !ok {
+		fmt.Println("Valor inválido, usando padrão: Tudo.")
+		executionNotificationMode = ExecutionNotifyAll
+	}
+
 	fmt.Print("Webhook URL Google Planilhas feito com google scripts (opcional, deixe em branco para não usar): ")
 	scanner.Scan()
 	webhookURLGoogleSheets := strings.TrimSpace(scanner.Text())
@@ -389,6 +401,7 @@ func handleAddAccountCommon(manager *AccountManager, scanner *bufio.Scanner, pla
 		WebhookURLExecutions:            webhookURLExecutions,
 		MarkEveryoneExecution:           markEveryoneExecution,
 		SheetURLGoogleSheetsExecutions:  sheetURLGoogleSheetsExecutions,
+		ExecutionNotificationMode:       executionNotificationMode,
 		Platform:                        platform,
 		Metadata:                        metadata,
 		NotificationDelaySeconds:        notificationDelaySeconds,
@@ -449,6 +462,7 @@ func handleListAccounts(manager *AccountManager, wsManager *WebSocketManager, sc
 				fmt.Printf("   Webhook Discord execuções: Não configurado\n")
 			}
 			fmt.Printf("   Marcar @everyone em execuções: %s\n", getBooleanText(acc.MarkEveryoneExecution))
+			fmt.Printf("   Modo notificação execuções: %s\n", executionNotificationModeLabel(acc.ExecutionNotificationMode))
 			if acc.SheetURLGoogleSheetsExecutions != "" {
 				fmt.Printf("   Planilha Google execuções: Configurada\n")
 			} else {
@@ -788,6 +802,24 @@ func handleEditAccount(manager *AccountManager, wsManager *WebSocketManager, sca
 		newMarkEveryoneExecution = markEveryoneExecutionInput == "sim" || markEveryoneExecutionInput == "s"
 	}
 
+	// Modo de notificação de execuções
+	currentExecMode := executionNotificationModeLabel(account.ExecutionNotificationMode)
+	fmt.Printf("\nModo de notificação de execuções atual: %s\n", currentExecMode)
+	fmt.Print("Novo valor (0=Desligado, 1=Tudo, 2=Apenas Stops, 3=Apenas Ordens, Enter para manter): ")
+	scanner.Scan()
+	execModeInput := strings.ToLower(strings.TrimSpace(scanner.Text()))
+	if execModeInput == "cancelar" {
+		return
+	}
+	newExecutionNotificationMode := normalizeExecutionNotificationMode(account.ExecutionNotificationMode)
+	if execModeInput != "" {
+		if mode, ok := parseExecutionNotificationModeInput(execModeInput); ok {
+			newExecutionNotificationMode = mode
+		} else {
+			fmt.Println("Valor inválido, mantendo o atual.")
+		}
+	}
+
 	// URL da planilha Google para execuções
 	currentSheetURLExecutions := account.SheetURLGoogleSheetsExecutions
 	if currentSheetURLExecutions == "" {
@@ -848,7 +880,7 @@ func handleEditAccount(manager *AccountManager, wsManager *WebSocketManager, sca
 	wasMonitored := wsManager.IsConnectionActive(account.ID)
 
 	// Atualizar conta (newMetadata == "" mantém o metadata atual)
-	if err := manager.UpdateAccount(account.ID, newName, newApiKey, newApiSecret, newWebhook, newMarkEveryoneOrder, newMarkEveryoneWallet, newWebhookURLGoogleSheets, newSheetURLGoogleSheets, newWebhookURLExecutions, newSheetURLGoogleSheetsExecutions, newMarkEveryoneExecution, newMetadata, newNotificationDelaySeconds); err != nil {
+	if err := manager.UpdateAccount(account.ID, newName, newApiKey, newApiSecret, newWebhook, newMarkEveryoneOrder, newMarkEveryoneWallet, newWebhookURLGoogleSheets, newSheetURLGoogleSheets, newWebhookURLExecutions, newSheetURLGoogleSheetsExecutions, newMarkEveryoneExecution, newExecutionNotificationMode, newMetadata, newNotificationDelaySeconds); err != nil {
 		fmt.Printf("\nErro ao editar conta: %v\n", err)
 		fmt.Println("\nPressione Enter para voltar ao menu principal...")
 		scanner.Scan()
@@ -1040,6 +1072,22 @@ func getBooleanText(value bool) string {
 	return "Não"
 }
 
+// parseExecutionNotificationModeInput interpreta 0/1/2/3 (ou nomes). Vazio → all.
+func parseExecutionNotificationModeInput(input string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(input)) {
+	case "", "1", "all", "tudo":
+		return ExecutionNotifyAll, true
+	case "0", "off", "desligado":
+		return ExecutionNotifyOff, true
+	case "2", "stops", "stop":
+		return ExecutionNotifyStops, true
+	case "3", "orders", "ordens", "ordem":
+		return ExecutionNotifyOrders, true
+	default:
+		return "", false
+	}
+}
+
 func handleViewMonitoredAccounts(wsManager *WebSocketManager, scanner *bufio.Scanner) {
 	clearScreen()
 	accounts, err := wsManager.accountManager.ListAccounts()
@@ -1081,6 +1129,7 @@ func handleViewMonitoredAccounts(wsManager *WebSocketManager, scanner *bufio.Sca
 				fmt.Printf("   Webhook Discord execuções: Não configurado\n")
 			}
 			fmt.Printf("   Marcar @everyone em execuções: %s\n", getBooleanText(acc.MarkEveryoneExecution))
+			fmt.Printf("   Modo notificação execuções: %s\n", executionNotificationModeLabel(acc.ExecutionNotificationMode))
 			if acc.SheetURLGoogleSheetsExecutions != "" {
 				fmt.Printf("   Planilha Google execuções: Configurada\n")
 			} else {

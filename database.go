@@ -184,6 +184,9 @@ func (d *Database) initSchema() error {
 	if err := d.addColumnIfNotExists("bybit_accounts", "sheet_url_google_sheets_executions", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := d.addColumnIfNotExists("bybit_accounts", "execution_notification_mode", "TEXT NOT NULL DEFAULT 'all'"); err != nil {
+		return err
+	}
 
 	if err := d.addColumnIfNotExists("bybit_accounts", "platform", "TEXT NOT NULL DEFAULT 'bybit'"); err != nil {
 		return err

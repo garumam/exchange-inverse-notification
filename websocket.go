@@ -121,6 +121,7 @@ type ExecutionData struct {
 	MarkPrice     string `json:"markPrice"`
 	ExecTime      string `json:"execTime"` // timestamp da execução em ms (API Bybit)
 	MarginMode    string `json:"marginMode,omitempty"` // "cross" | "isolated" | "" (OKX hedge)
+	ReduceOnly    bool   `json:"reduceOnly"`
 }
 
 type PositionData struct {
@@ -2424,12 +2425,59 @@ func symbolToCoin(symbol string) string {
 	return symbol
 }
 
+// isStopExecution indica se a execução veio de stop/TP/SL/trailing.
+func isStopExecution(e ExecutionData) bool {
+	switch e.CreateType {
+	case "CreateByStopOrder", "CreateByStopLoss", "CreateByTakeProfit",
+		"CreateByPartialStopLoss", "CreateByPartialTakeProfit",
+		"CreateByTrailingStop", "CreateByTrailingProfit":
+		return true
+	}
+	return false
+}
+
+// filterExecutionsByMode aplica o modo de notificação de execuções da conta.
+func filterExecutionsByMode(executions []ExecutionData, mode string) []ExecutionData {
+	mode = normalizeExecutionNotificationMode(mode)
+	if mode == ExecutionNotifyOff {
+		return nil
+	}
+	if mode == ExecutionNotifyAll {
+		return executions
+	}
+	var out []ExecutionData
+	for _, e := range executions {
+		isStop := isStopExecution(e)
+		if mode == ExecutionNotifyStops && isStop {
+			out = append(out, e)
+		} else if mode == ExecutionNotifyOrders && !isStop {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // flushExecutions envia a lista de execuções para Discord e Google Sheets. Usado por processDelayBuffer.
 func (wsm *WebSocketManager) flushExecutions(wsConn *WebSocketConnection, executions []ExecutionData) {
 	if len(executions) == 0 {
 		return
 	}
+
+	mode := ExecutionNotifyAll
+	if wsConn.Account != nil {
+		mode = wsConn.Account.ExecutionNotificationMode
+	}
+	executions = filterExecutionsByMode(executions, mode)
+	if len(executions) == 0 {
+		return
+	}
+
 	logger, _ := getLogger(wsConn.AccountID, wsConn.Account.Name)
+
+	oneWayMode := true
+	if wsConn.Account != nil {
+		oneWayMode = wsConn.Account.OneWayMode
+	}
 
 	if wsConn.Account.WebhookURLExecutions != "" {
 		var parts []string
@@ -2437,16 +2485,21 @@ func (wsm *WebSocketManager) flushExecutions(wsConn *WebSocketConnection, execut
 			coin := symbolToCoin(e.Symbol)
 			price, _ := strconv.ParseFloat(e.ExecPrice, 64)
 			qtyUsd, _ := strconv.ParseFloat(e.ExecQty, 64)
+			reducePrefix := ""
+			if e.ReduceOnly {
+				reducePrefix = "Reduce "
+			}
 			stopText := ""
-			if e.CreateType == "CreateByStopOrder" {
+			if isStopExecution(e) {
 				stopText = "Stop "
 			}
 			modeText := ""
 			if e.MarginMode == "cross" || e.MarginMode == "isolated" {
 				modeText = " | Mode: " + e.MarginMode
 			}
-			parts = append(parts, fmt.Sprintf("%s - %s %s %s%s | Preço: %s | USD: %s%s",
-				formatExecTimeToBrasilia(e.ExecTime), coin, e.Side, stopText, e.OrderType, formatPriceCoin(price), formatPriceCoin(qtyUsd), modeText))
+			intentSuffix := hedgeIntentSuffix(e.Side, e.ReduceOnly, oneWayMode)
+			parts = append(parts, fmt.Sprintf("%s - %s %s%s %s%s | Preço: %s | USD: %s%s%s",
+				formatExecTimeToBrasilia(e.ExecTime), coin, reducePrefix, e.Side, stopText, e.OrderType, formatPriceCoin(price), formatPriceCoin(qtyUsd), modeText, intentSuffix))
 		}
 		messageText := strings.Join(parts, "\n")
 		go wsm.sendExecutionNotification(wsConn, messageText)
@@ -2514,7 +2567,7 @@ func (wsm *WebSocketManager) sendGoogleSheetsExecutionWebhook(accountID int64, w
 	for _, e := range executions {
 
 		stopText := ""
-		if e.CreateType == "CreateByStopOrder" {
+		if isStopExecution(e) {
 			stopText = "Stop "
 		}
 
