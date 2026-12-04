@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const projectVersion = "v0.0.11"
+const projectVersion = "v0.0.12"
 
 func main() {
 	db, err := NewDatabase()

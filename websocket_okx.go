@@ -117,13 +117,9 @@ func (wsm *WebSocketManager) connectAndListenOKX(wsConn *WebSocketConnection, su
 	}
 
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-	conn.SetPongHandler(func(string) error {
-		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		return nil
-	})
 
 	pingStopChan := make(chan struct{})
-	go wsm.pingLoop(conn, pingStopChan)
+	go wsm.okxPingLoop(conn, pingStopChan)
 	defer close(pingStopChan)
 
 	for {
@@ -153,6 +149,11 @@ func (wsm *WebSocketManager) connectAndListenOKX(wsConn *WebSocketConnection, su
 				return fmt.Errorf("erro na leitura OKX: %w", err)
 			}
 			if messageType != websocket.TextMessage {
+				continue
+			}
+			// Se a business tiver morrido em silêncio, recria enquanto a private estiver viva.
+			wsm.ensureOKXBusinessConnection(wsConn, passphrase)
+			if handleOKXTextPingPong(conn, message) {
 				continue
 			}
 			wsm.handleOKXMessage(wsConn, message, logger)
@@ -323,6 +324,7 @@ func handleOKXBusinessControl(raw []byte, logger interface{ Log(string, ...inter
 // ensureOKXBusinessConnection inicia a goroutine de conexão business (orders-algo) apenas se ainda não
 // existir uma runner para esta conta. Se a conexão principal cair e reconectar, e a business ainda
 // estiver ativa, não duplica. A runner faz retry independente quando a conexão business cair.
+// Também é chamado periodicamente pela private: se a runner morreu e limpou o mapa, sobe de novo.
 func (wsm *WebSocketManager) ensureOKXBusinessConnection(wsConn *WebSocketConnection, passphrase string) {
 	okxBusinessMu.Lock()
 	if okxBusinessRunning[wsConn.AccountID] {
@@ -332,11 +334,16 @@ func (wsm *WebSocketManager) ensureOKXBusinessConnection(wsConn *WebSocketConnec
 	okxBusinessRunning[wsConn.AccountID] = true
 	okxBusinessMu.Unlock()
 
+	logger, _ := getLogger(wsConn.AccountID, wsConn.Account.Name)
+	if logger != nil {
+		logger.Log("Iniciando conexão OKX business (orders-algo)...")
+	}
 	go wsm.runOKXBusinessWithRetry(wsConn, passphrase)
 }
 
 // runOKXBusinessWithRetry mantém a conexão OKX business com o mesmo processo de reconexão da principal
 // (backoff exponencial, retries). Sai apenas quando wsConn.StopChan for fechado.
+// Panic em qualquer ponto da iteração é recuperado para a runner não morrer em silêncio.
 func (wsm *WebSocketManager) runOKXBusinessWithRetry(wsConn *WebSocketConnection, passphrase string) {
 	defer func() {
 		okxBusinessMu.Lock()
@@ -358,7 +365,8 @@ func (wsm *WebSocketManager) runOKXBusinessWithRetry(wsConn *WebSocketConnection
 		default:
 		}
 
-		var stopped, wasConnected bool
+		stopped := false
+		panicked := false
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -367,51 +375,75 @@ func (wsm *WebSocketManager) runOKXBusinessWithRetry(wsConn *WebSocketConnection
 						logger.Log("PANIC na conexão OKX business (reiniciando fluxo de reconexão): %v", r)
 					}
 					stopped = false
-					wasConnected = true
+					panicked = true
+					consecutiveFailures++
 				}
 			}()
+
+			wasConnected := false
 			stopped, wasConnected = wsm.connectAndListenOKXBusiness(wsConn, passphrase)
+			if stopped {
+				return
+			}
+
+			select {
+			case <-wsConn.StopChan:
+				stopped = true
+				return
+			default:
+			}
+
+			if wasConnected {
+				consecutiveFailures = 0
+				retryDelay = initialRetryDelay
+			} else {
+				consecutiveFailures++
+			}
+			if logger != nil {
+				logger.Log("Conexão OKX business caiu, reconectando em %v (falhas consecutivas: %d)...", retryDelay, consecutiveFailures)
+			}
+
+			if consecutiveFailures >= maxConsecutiveFailures {
+				if logger != nil {
+					logger.Log("Muitas falhas consecutivas na OKX business (%d), aguardando 30s antes de reconectar...", consecutiveFailures)
+				}
+				consecutiveFailures = 0
+				retryDelay = initialRetryDelay
+				select {
+				case <-wsConn.StopChan:
+					stopped = true
+					return
+				case <-time.After(30 * time.Second):
+				}
+				return
+			}
+
+			select {
+			case <-wsConn.StopChan:
+				stopped = true
+				return
+			case <-time.After(retryDelay):
+				if retryDelay < maxRetryDelay {
+					retryDelay *= 2
+				}
+			}
 		}()
+
 		if stopped {
 			return
 		}
-
-		select {
-		case <-wsConn.StopChan:
-			return
-		default:
-		}
-
-		if wasConnected {
-			consecutiveFailures = 0
-			retryDelay = initialRetryDelay
-		} else {
-			consecutiveFailures++
-		}
-		if logger != nil {
-			logger.Log("Conexão OKX business caiu, reconectando em %v (falhas consecutivas: %d)...", retryDelay, consecutiveFailures)
-		}
-
-		if consecutiveFailures >= maxConsecutiveFailures {
+		// Panic pode ter pulado o backoff; evita loop apertado de reconexão.
+		if panicked {
 			if logger != nil {
-				logger.Log("Muitas falhas consecutivas na OKX business (%d), aguardando 30s antes de reconectar...", consecutiveFailures)
+				logger.Log("Conexão OKX business caiu após panic, reconectando em %v (falhas consecutivas: %d)...", retryDelay, consecutiveFailures)
 			}
-			consecutiveFailures = 0
-			retryDelay = initialRetryDelay
 			select {
 			case <-wsConn.StopChan:
 				return
-			case <-time.After(30 * time.Second):
-			}
-			continue
-		}
-
-		select {
-		case <-wsConn.StopChan:
-			return
-		case <-time.After(retryDelay):
-			if retryDelay < maxRetryDelay {
-				retryDelay *= 2
+			case <-time.After(retryDelay):
+				if retryDelay < maxRetryDelay {
+					retryDelay *= 2
+				}
 			}
 		}
 	}
@@ -447,12 +479,8 @@ func (wsm *WebSocketManager) connectAndListenOKXBusiness(wsConn *WebSocketConnec
 	}
 
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-	conn.SetPongHandler(func(string) error {
-		conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		return nil
-	})
 	pingStopChan := make(chan struct{})
-	go wsm.pingLoop(conn, pingStopChan)
+	go wsm.okxPingLoop(conn, pingStopChan)
 	defer close(pingStopChan)
 
 	for {
@@ -482,6 +510,9 @@ func (wsm *WebSocketManager) connectAndListenOKXBusiness(wsConn *WebSocketConnec
 			if messageType != websocket.TextMessage {
 				continue
 			}
+			if handleOKXTextPingPong(conn, message) {
+				continue
+			}
 			if isOKXBusinessControlMessage(message) {
 				if handleOKXBusinessControl(message, logger) {
 					return false, true
@@ -489,6 +520,49 @@ func (wsm *WebSocketManager) connectAndListenOKXBusiness(wsConn *WebSocketConnec
 				continue
 			}
 			wsm.handleOKXAlgoMessage(wsConn, message, logger)
+		}
+	}
+}
+
+// handleOKXTextPingPong trata heartbeat em texto da OKX ("ping"/"pong").
+// Retorna true se a mensagem foi consumida como ping/pong.
+func handleOKXTextPingPong(conn *websocket.Conn, message []byte) bool {
+	switch string(message) {
+	case "pong":
+		return true
+	case "ping":
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("pong"))
+		return true
+	default:
+		return false
+	}
+}
+
+// okxPingLoop envia "ping" em texto a cada 20s (protocolo OKX; não usar frame WebSocket Ping).
+func (wsm *WebSocketManager) okxPingLoop(conn *websocket.Conn, stopChan chan struct{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "PANIC em okxPingLoop: %v\n", r)
+		}
+	}()
+
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stopChan:
+			return
+		case <-ticker.C:
+			select {
+			case <-stopChan:
+				return
+			default:
+			}
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := conn.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
+				return
+			}
 		}
 	}
 }
