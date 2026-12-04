@@ -2498,8 +2498,9 @@ func (wsm *WebSocketManager) flushExecutions(wsConn *WebSocketConnection, execut
 				modeText = " | Mode: " + e.MarginMode
 			}
 			intentSuffix := hedgeIntentSuffix(e.Side, e.ReduceOnly, oneWayMode)
-			parts = append(parts, fmt.Sprintf("%s - %s %s%s %s%s | Preço: %s | USD: %s%s%s",
-				formatExecTimeToBrasilia(e.ExecTime), coin, reducePrefix, e.Side, stopText, e.OrderType, formatPriceCoin(price), formatPriceCoin(qtyUsd), modeText, intentSuffix))
+			// Mesma ordem das stops: Stop Reduce Side OrderType
+			parts = append(parts, fmt.Sprintf("%s - %s %s%s%s %s | Preço: %s | USD: %s%s%s",
+				formatExecTimeToBrasilia(e.ExecTime), coin, stopText, reducePrefix, e.Side, e.OrderType, formatPriceCoin(price), formatPriceCoin(qtyUsd), modeText, intentSuffix))
 		}
 		messageText := strings.Join(parts, "\n")
 		go wsm.sendExecutionNotification(wsConn, messageText)
