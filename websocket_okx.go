@@ -1043,6 +1043,7 @@ func (wsm *WebSocketManager) processOKXOrders(wsConn *WebSocketConnection, dataS
 		}
 
 		// Execução: quando há fill (tradeId + fillSz/fillPx). Preferir fillNotionalUsd; fallback = contratos × valor do contrato.
+		// Preço: avgPx = média ponderada da ordem; fillPx = só o último fill.
 		if (state == "filled" || state == "partially_filled") && tradeId != "" && fillSz != "" && fillPx != "" {
 			fillNotionalUsd, _ := obj["fillNotionalUsd"].(string)
 			execQty := fillNotionalUsd
@@ -1050,11 +1051,16 @@ func (wsm *WebSocketManager) processOKXOrders(wsConn *WebSocketConnection, dataS
 				execQty = okxContractsToUsd(fillSz, instId)
 			}
 
+			execPrice := fillPx
+			if avgPx, _ := obj["avgPx"].(string); avgPx != "" && avgPx != "0" {
+				execPrice = avgPx
+			}
+
 			execQtyF, _ := strconv.ParseFloat(execQty, 64)
-			fillPxF, _ := strconv.ParseFloat(fillPx, 64)
+			execPriceF, _ := strconv.ParseFloat(execPrice, 64)
 			execValue := "0"
-			if fillPxF != 0 {
-				execValue = strconv.FormatFloat(execQtyF/fillPxF, 'f', 8, 64)
+			if execPriceF != 0 {
+				execValue = strconv.FormatFloat(execQtyF/execPriceF, 'f', 8, 64)
 			}
 
 			execQty = strconv.FormatFloat(execQtyF, 'f', -1, 64)
@@ -1069,7 +1075,7 @@ func (wsm *WebSocketManager) processOKXOrders(wsConn *WebSocketConnection, dataS
 				Category:   "inverse",
 				Symbol:     symbol,
 				ExecType:   "Trade",
-				ExecPrice:  fillPx,
+				ExecPrice:  execPrice,
 				ExecQty:    execQty,
 				ExecValue:  execValue,
 				Side:       okxSideToBybit(side),

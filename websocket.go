@@ -2457,6 +2457,59 @@ func filterExecutionsByMode(executions []ExecutionData, mode string) []Execution
 	return out
 }
 
+// collapseExecutionsByOrderID consolida fills do mesmo orderId no período.
+// OKX (cumulativo): fica só com o último push. Bybit: soma qty e calcula VWAP.
+func collapseExecutionsByOrderID(executions []ExecutionData, platform string) []ExecutionData {
+	if len(executions) <= 1 {
+		return executions
+	}
+
+	orderKeys := make([]string, 0)
+	groups := make(map[string][]ExecutionData)
+	for i, e := range executions {
+		key := e.OrderID
+		if key == "" {
+			key = fmt.Sprintf("__anon_%d", i)
+		}
+		if _, ok := groups[key]; !ok {
+			orderKeys = append(orderKeys, key)
+		}
+		groups[key] = append(groups[key], e)
+	}
+
+	out := make([]ExecutionData, 0, len(orderKeys))
+	for _, key := range orderKeys {
+		list := groups[key]
+		if len(list) == 1 {
+			out = append(out, list[0])
+			continue
+		}
+		if platform == "okx" {
+			out = append(out, list[len(list)-1])
+			continue
+		}
+		var totalQty, weighted float64
+		merged := list[len(list)-1]
+		for _, e := range list {
+			q, _ := strconv.ParseFloat(e.ExecQty, 64)
+			p, _ := strconv.ParseFloat(e.ExecPrice, 64)
+			totalQty += q
+			weighted += q * p
+		}
+		avgPrice := 0.0
+		if totalQty > 0 {
+			avgPrice = weighted / totalQty
+		}
+		merged.ExecQty = strconv.FormatFloat(totalQty, 'f', -1, 64)
+		merged.ExecPrice = strconv.FormatFloat(avgPrice, 'f', -1, 64)
+		if avgPrice != 0 {
+			merged.ExecValue = strconv.FormatFloat(totalQty/avgPrice, 'f', 8, 64)
+		}
+		out = append(out, merged)
+	}
+	return out
+}
+
 // flushExecutions envia a lista de execuções para Discord e Google Sheets. Usado por processDelayBuffer.
 func (wsm *WebSocketManager) flushExecutions(wsConn *WebSocketConnection, executions []ExecutionData) {
 	if len(executions) == 0 {
@@ -2464,10 +2517,13 @@ func (wsm *WebSocketManager) flushExecutions(wsConn *WebSocketConnection, execut
 	}
 
 	mode := ExecutionNotifyAll
+	platform := ""
 	if wsConn.Account != nil {
 		mode = wsConn.Account.ExecutionNotificationMode
+		platform = wsConn.Account.Platform
 	}
 	executions = filterExecutionsByMode(executions, mode)
+	executions = collapseExecutionsByOrderID(executions, platform)
 	if len(executions) == 0 {
 		return
 	}
